@@ -3,9 +3,11 @@ it: each class covers a way an install can report success while the file
 on disk is wrong."""
 import io
 import os
+import ssl
 import sys
 import zipfile
 import unittest
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -74,6 +76,37 @@ class TruncatedDownloads(unittest.TestCase):
         mi._urlopen_hard_timeout = lambda *_a, **_k: resp
         mi._download_with_progress("https://example.test/f.dll", self.dest, lambda _m: None)
         self.assertEqual(os.path.getsize(self.dest), 50)
+
+
+class ConnectFailures(unittest.TestCase):
+    """A certificate this machine can't verify points at its certificate
+    store, not at a firewall."""
+
+    def setUp(self):
+        self.dest = os.path.join(temp_dir(self, "tavern_connect_"), "f.dll")
+        stub(self, mi, "_urlopen_hard_timeout", mi._urlopen_hard_timeout)
+
+    def _fail_with(self, reason):
+        def refuse(*_a, **_k):
+            raise urllib.error.URLError(reason)
+        mi._urlopen_hard_timeout = refuse
+        with self.assertRaises(mi.DownloadError) as caught:
+            mi._download_with_progress("https://example.test/f.dll", self.dest, lambda _m: None)
+        return str(caught.exception)
+
+    def test_an_unverifiable_certificate_names_the_certificate_store(self):
+        msg = self._fail_with(ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"))
+        for part in ("verify example.test's security certificate", "certificate store is out of date",
+                     "certutil -generateSSTFromWU"):
+            self.assertIn(part, msg)
+        self.assertNotIn("firewall is blocking", msg)
+
+    def test_other_connect_failures_keep_the_network_advice(self):
+        msg = self._fail_with(ConnectionRefusedError(10061, "refused"))
+        self.assertIn("Couldn't connect to example.test", msg)
+        self.assertIn("firewall is blocking", msg)
+        self.assertNotIn("certificate", msg)
 
 
 class ProgressThrottling(unittest.TestCase):
