@@ -1141,6 +1141,21 @@ class UntrackedMods(_FakeInstallFixture, unittest.TestCase):
         with io.open(self._mods("Manual.dll.disabled"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "disabled copy")
 
+    def test_uninstalling_deletes_a_loose_dll_either_way_and_a_folder(self):
+        self._write("On.dll")
+        self._write("Off.dll.disabled")
+        self._write("LegacyHUD/manifest.json", "{}")
+        for name, kind in (("On.dll", "file"), ("Off.dll", "file"), ("LegacyHUD", "folder")):
+            self.assertTrue(mm.uninstall_untracked(self.game, name, kind))
+            self.assertFalse(mm.uninstall_untracked(self.game, name, kind))
+        self.assertEqual(os.listdir(os.path.join(self.game, "Mods")), [])
+
+    def test_uninstalling_refuses_a_path_outside_mods(self):
+        self._write("Manual.dll")
+        with self.assertRaises(mm.ModManagerError):
+            mm.uninstall_untracked(self.game, "..", "folder")
+        self.assertTrue(os.path.isfile(self._mods("Manual.dll")))
+
     # -- foreign folders ------------------------------------------------------
 
     # -- the boundary with managed mods ---------------------------------------
