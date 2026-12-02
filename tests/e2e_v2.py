@@ -15,6 +15,7 @@ import functools
 import http.server
 import io
 import json
+import re
 import os
 import shutil
 import socket
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import threading
 import types
+from unittest import mock
 
 HARNESS = sys.argv[1]
 LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -419,6 +421,60 @@ check(harness("validaterepo", SCRATCH).strip().splitlines()[-1] == "ok", "addrep
 check(harness("validaterepo", SCRATCH + "/v1").strip().splitlines()[-1].startswith("refused: That repository's index is schema v1"),
       "addrepo refuses a v1 index")
 _scratch_server.shutdown()
+
+print("\n== the official sources: the site, then the TavernMods repo, ahead of any other")
+SITE, REPO = repos.OFFICIAL_REPOS
+OTHER, OTHER2 = "https://example.com/a", "https://example.com/b"
+
+
+def listing(version):
+    return {"1": {"name": "M", "author": "M", "description": "", "parity_required": False,
+                  "targets": ["server"], "scenes": ["normal"], "versions": [version]}}
+
+
+official_dir = tempfile.mkdtemp()
+for base, index in {
+    SITE: {"mods": {"A.m": listing("1.0.0")}, "withdrawn": {"A.m": {"0.9.0": "site"}},
+           "replaced": {"Old.m": {"by": "A.m"}}},
+    REPO: {"mods": {"A.m": listing("1.2.0"), "B.m": listing("1.0.0")},
+           "withdrawn": {"A.m": {"0.9.0": "repo"}, "B.m": {"0.5.0": "repo"}},
+           "replaced": {"Old.m": {"by": "B.m"}, "Old2.m": {"by": "B.m"}}},
+    OTHER: {"mods": {"B.m": listing("1.5.0"), "C.m": listing("1.0.0")},
+            "withdrawn": {"B.m": {"0.5.0": "other"}}, "replaced": {"Old2.m": {"by": "C.m"}}},
+    OTHER2: {"mods": {"C.m": listing("1.1.0")}},
+}.items():
+    with open(os.path.join(official_dir, re.sub("[^A-Za-z0-9]", "_", base + "/repository.json")), "w", encoding="utf-8") as f:
+        json.dump({"index_version": 2, **index}, f)
+
+
+def served_json(url, timeout=15):
+    with open(os.path.join(official_dir, re.sub("[^A-Za-z0-9]", "_", url)), encoding="utf-8") as f:
+        return json.load(f)
+
+
+user_repos = [OTHER, SITE + "/", OTHER2]   # a hand-added official source is dropped
+repos._index_cache.clear()
+with mock.patch.object(repos, "_get_json", served_json):
+    py_urls = repos.list_repos({repos.CFG_REPOS_KEY: {f"u{i}": u for i, u in enumerate(user_repos)}})
+    py_index = repos.fetch_indexes(py_urls, force=True)
+repos._index_cache.clear()
+py_official = {
+    "repos": py_urls,
+    "mods": sorted(f"{s.id}@{s.major} {s.highest()} {s.source_repo}" for s in py_index),
+    "withdrawn": sorted(f"{i}@{v} {repos.withdrawal_for(py_index, i, v).source_repo}"
+                        for i, v in {(w.mod_id, w.version) for w in py_index.withdrawn}),
+    "replaced": sorted(f"{i} {getattr(repos.replacement_of_unlisted(py_index, i), 'by', '-')}"
+                       for i in {r.old_id for r in py_index.replaced}),
+}
+check(py_official == {
+    "repos": [SITE, REPO, OTHER, OTHER2],
+    "mods": [f"A.m@1 1.0.0 {SITE}", f"B.m@1 1.0.0 {REPO}", f"C.m@1 1.1.0 {OTHER2}"],
+    "withdrawn": [f"A.m@0.9.0 {SITE}", f"B.m@0.5.0 {REPO}"],
+    "replaced": ["Old.m A.m", "Old2.m B.m"],
+}, f"python: the site beats the repo and both beat other sources, whatever the versions ({py_official})")
+cs_official = harness_json("official", official_dir, ",".join(user_repos))
+check(cs_official == py_official, f"C# merges the sources and picks withdrawals and replacements as Python does ({cs_official})")
+shutil.rmtree(official_dir, ignore_errors=True)
 
 for g in games:
     shutil.rmtree(g, ignore_errors=True)

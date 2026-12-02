@@ -45,7 +45,8 @@ class _Facade:
 mm = _Facade()
 
 
-DEFAULT = mm.DEFAULT_REPO
+# The official sources: the mod site first, then the TavernMods repo.
+SITE, DEFAULT = mm.OFFICIAL_REPOS
 OTHER = "https://raw.githubusercontent.com/someone/theirmods/main"
 
 
@@ -244,8 +245,8 @@ class Collisions(unittest.TestCase):
             raise mm.ModManagerError(f"no fake for {url}")
         stub(self, repos, "_get_json", fake)
 
-    def test_default_repo_wins_collision(self):
-        # same major, so a genuine collision; default wins despite the lower version
+    def test_official_source_wins_collision(self):
+        # same major, so a genuine collision; the official source wins despite the lower version
         self._serve({
             DEFAULT: slim_index({"a.b": {"1": slim_entry(["1.0.0"], name="from-default")}}),
             OTHER: slim_index({"a.b": {"1": slim_entry(["1.9.9"], name="from-other")}}),
@@ -254,6 +255,18 @@ class Collisions(unittest.TestCase):
         picked = [s for s in merged if s.id == "a.b"]
         self.assertEqual(len(picked), 1)
         self.assertEqual(picked[0].name, "from-default")
+
+    def test_the_site_beats_the_repo_and_both_beat_a_user_source(self):
+        self._serve({
+            SITE: slim_index({"a.b": {"1": slim_entry(["1.0.0"], name="from-site")}}),
+            DEFAULT: slim_index({"a.b": {"1": slim_entry(["1.5.0"], name="from-repo")},
+                                 "c.d": {"1": slim_entry(["1.0.0"], name="repo-only")}}),
+            OTHER: slim_index({"a.b": {"1": slim_entry(["1.9.9"], name="from-other")},
+                               "c.d": {"1": slim_entry(["1.9.9"], name="other-c")}}),
+        })
+        for order in ([SITE, DEFAULT, OTHER], [OTHER, DEFAULT, SITE]):
+            merged = {s.id: s.name for s in mm.fetch_indexes(order, force=True)}
+            self.assertEqual(merged, {"a.b": "from-site", "c.d": "repo-only"}, order)
 
     def test_highest_wins_among_non_default(self):
         third = "https://raw.githubusercontent.com/third/x/main"
@@ -291,20 +304,21 @@ class RepoSourcesConfig(unittest.TestCase):
 
     def test_shorthand_derived_from_url(self):
         self.assertEqual(mm._repo_shorthand(OTHER), "someone/theirmods")
-        self.assertEqual(mm._repo_shorthand(mm.DEFAULT_REPO), "ModdingTavern/TavernMods")
+        self.assertEqual(mm._repo_shorthand(DEFAULT), "ModdingTavern/TavernMods")
 
     def test_source_display_github_uses_shorthand(self):
         self.assertEqual(mm._source_display(OTHER), "someone/theirmods")
-        self.assertEqual(mm._source_display(mm.DEFAULT_REPO), "ModdingTavern/TavernMods")
+        self.assertEqual(mm._source_display(DEFAULT), "ModdingTavern/TavernMods")
 
     def test_source_display_non_github_uses_full_url(self):
         url = "https://example.com/mods/someone/theirmods"
         self.assertEqual(mm._source_display(url), url)
 
     def test_own_mod_matches_source_owner(self):
-        self.assertTrue(mm.is_own_mod("ModdingTavern.TavernEssentials", mm.DEFAULT_REPO))
-        self.assertTrue(mm.is_own_mod("moddingtavern.TavernVoice", mm.DEFAULT_REPO))
-        self.assertFalse(mm.is_own_mod("Nyx12012.CookingLib", mm.DEFAULT_REPO))
+        for official in (SITE, DEFAULT):
+            self.assertTrue(mm.is_own_mod("ModdingTavern.TavernEssentials", official))
+            self.assertTrue(mm.is_own_mod("moddingtavern.TavernVoice", official))
+            self.assertFalse(mm.is_own_mod("Nyx12012.CookingLib", official))
         self.assertTrue(mm.is_own_mod("someone.Thing", OTHER))
         self.assertFalse(mm.is_own_mod("someone.Thing", "https://example.com/someone/theirmods"))
 
@@ -342,12 +356,22 @@ class RepoSourcesConfig(unittest.TestCase):
         mm.remove_repo(cfg, OTHER)
         self.assertNotIn(OTHER, mm.list_repos(cfg))
 
-    def test_remove_repo_refuses_default_by_either_form(self):
+    def test_remove_repo_refuses_the_official_sources_by_either_form(self):
         cfg = {}
-        with self.assertRaises(mm.ModManagerError):
-            mm.remove_repo(cfg, mm.DEFAULT_REPO)
-        with self.assertRaises(mm.ModManagerError):
-            mm.remove_repo(cfg, "ModdingTavern/TavernMods")
+        for ref in (SITE, SITE + "/", DEFAULT, "ModdingTavern/TavernMods"):
+            with self.assertRaises(mm.ModManagerError, msg=ref):
+                mm.remove_repo(cfg, ref)
+
+    def test_official_sources_come_first_and_cant_be_added_again(self):
+        cfg = {}
+        mm.add_repo(cfg, OTHER)
+        self.assertEqual(mm.list_repos(cfg), [SITE, DEFAULT, OTHER])
+        for official in (SITE, DEFAULT):
+            with self.assertRaises(mm.ModManagerError):
+                mm.add_repo(cfg, official)
+        # One a user added by hand before it became official isn't listed twice.
+        cfg[mm.CFG_REPOS_KEY]["mods.townshiptale.dev"] = SITE + "/"
+        self.assertEqual(mm.list_repos(cfg), [SITE, DEFAULT, OTHER])
 
 class PinnedModsConfig(unittest.TestCase):
     """list_pinned/add_pin/remove_pin - the client's always-on pin list."""
@@ -998,6 +1022,17 @@ class Replacements(_TempDataDirFixture, unittest.TestCase):
                              mm.Replacement("old.m", "new.m", "", DEFAULT)])
         self.assertEqual(mm.replacement_of_unlisted(index, "old.m").by, "new.m")
         self.assertEqual(mm.replacement_for(index, "old.m", OTHER).by, "theirs.m")
+
+    def test_the_sites_replacement_beats_the_repos_and_they_count_as_one(self):
+        index = mm.ModIndex([summary("new.m", ["2.0.0"]), summary("site.m", ["1.0.0"])],
+                            [mm.Replacement("old.m", "new.m", "", DEFAULT),
+                             mm.Replacement("old.m", "site.m", "", SITE)])
+        self.assertEqual(mm.replacement_of_unlisted(index, "old.m").by, "site.m")
+        # A mod installed from the repo takes the site's word, and the repo's when the site has none.
+        self.assertEqual(mm.replacement_for(index, "old.m", DEFAULT).by, "site.m")
+        repo_only = mm.ModIndex(index, [mm.Replacement("old.m", "new.m", "", DEFAULT)])
+        self.assertEqual(mm.replacement_for(repo_only, "old.m", SITE + "/").by, "new.m")
+        self.assertIsNone(mm.replacement_for(index, "old.m", OTHER))
 
     def test_a_listed_id_or_an_unlisted_replacement_is_left_alone(self):
         self.assertIsNone(mm.replacement_of_unlisted(self._index(extra=[summary("old.m", ["1.0.0"])]),
@@ -3316,6 +3351,10 @@ class IncompatibleAndWithdrawn(_TempDataDirFixture, unittest.TestCase):
         self.assertIsNone(mm.withdrawn_from(theirs, rec))
         ours = self._index(withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Bad.", rec["source_repo"])])
         self.assertEqual(mm.withdrawn_from(ours, rec).reason, "Bad.")
+        # The official sources count as one: the site can withdraw what was installed from the repo.
+        self.assertEqual(rec["source_repo"], DEFAULT)
+        site = self._index(withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Site.", SITE)])
+        self.assertEqual(mm.withdrawn_from(site, rec).reason, "Site.")
 
     def test_a_server_running_a_withdrawn_version_cant_be_joined(self):
         self._publish("a.m", "1.0.0")
