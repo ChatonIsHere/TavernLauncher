@@ -3334,12 +3334,27 @@ class IncompatibleAndWithdrawn(_TempDataDirFixture, unittest.TestCase):
             plan = self._plan([_srv("a.m", "1.0.0", required=False)], index)
         self.assertEqual((plan.entries, plan.blocking), ([], False))
 
-    def test_a_pin_on_a_withdrawn_version_takes_the_latest(self):
-        self._publish("a.m", "1.1.0")
-        index = self._index([summary("a.m", ["1.1.0"])], withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Bad.", DEFAULT)])
-        with quiet():
+    def _pin_withdrawn(self, majors):
+        """plan_join's entries and warnings for a pin on a.m 1.0.0, withdrawn,
+        with each list in `majors` published and listed as one major."""
+        for v in (v for vs in majors for v in vs):
+            self._publish("a.m", v)
+        index = self._index([summary("a.m", vs) for vs in majors],
+                            withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Bad.", DEFAULT)])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
             plan = self._plan([], index, pinned=["a.m@1.0.0"])
-        self.assertEqual([(e.mod_id, e.version) for e in plan.entries], [("a.m", "1.1.0")])
+        return [(e.mod_id, e.version) for e in plan.entries], err.getvalue()
+
+    def test_a_pin_on_a_withdrawn_version_takes_its_majors_latest(self):
+        entries, warned = self._pin_withdrawn([["1.1.0", "1.2.0"], ["2.0.0"]])
+        self.assertEqual(entries, [("a.m", "1.2.0")])
+        self.assertIn("withdrawn (Bad.); using 1.2.0 instead", warned)
+
+    def test_a_pin_on_a_wholly_withdrawn_major_takes_the_latest(self):
+        entries, warned = self._pin_withdrawn([["2.0.0"]])
+        self.assertEqual(entries, [("a.m", "2.0.0")])
+        self.assertIn("withdrawn (Bad.); using its latest instead", warned)
 
     def test_a_pin_that_clashes_with_a_server_mod_is_left_out(self):
         self._publish("srv.m", "1.0.0")
@@ -3364,10 +3379,10 @@ class IncompatibleAndWithdrawn(_TempDataDirFixture, unittest.TestCase):
         self.assertIn("don't work together", err.getvalue())
 
     def test_a_modlist_import_swaps_a_withdrawn_version_and_lists_clashes(self):
-        latest = self._publish("a.m", "1.1.0")
-        self.manifests[f"{self.BASE}/manifests/a/m/latest.json"] = latest
+        self._publish("a.m", "1.1.0")
+        self.manifests[f"{self.BASE}/manifests/a/m/latest.json"] = self._publish("a.m", "2.0.0")
         self._publish("b.m", "1.0.0")
-        index = self._index([summary("a.m", ["1.1.0"]), summary("b.m", ["1.0.0"])],
+        index = self._index([summary("a.m", ["1.1.0"]), summary("a.m", ["2.0.0"]), summary("b.m", ["1.0.0"])],
                             incompatible=[self._pair()],
                             withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Bad.", DEFAULT)])
         plan = mm.import_modlist({"schema": 1, "repos": [], "mods": ["a.m@1.0.0", "b.m@1.0.0"]},
@@ -3376,6 +3391,14 @@ class IncompatibleAndWithdrawn(_TempDataDirFixture, unittest.TestCase):
         self.assertEqual(plan.withdrawn, [("a.m", "1.0.0", "Bad.")])
         self.assertEqual([sorted(c.below) for c in plan.clashes], [["a.m", "b.m"]])
         self.assertFalse(plan.blocking)
+
+    def test_a_modlist_import_of_a_wholly_withdrawn_major_takes_the_latest(self):
+        self.manifests[f"{self.BASE}/manifests/a/m/latest.json"] = self._publish("a.m", "2.0.0")
+        index = self._index([summary("a.m", ["2.0.0"])], withdrawn=[mm.Withdrawal("a.m", "1.0.0", "Bad.", DEFAULT)])
+        plan = mm.import_modlist({"schema": 1, "repos": [], "mods": ["a.m@1.0.0"]},
+                                 index, [self.BASE], target="client_windows")
+        self.assertEqual([(m.id, m.version) for m in plan.roots], [("a.m", "2.0.0")])
+        self.assertEqual(plan.withdrawn, [("a.m", "1.0.0", "Bad.")])
 
 
 if __name__ == "__main__":

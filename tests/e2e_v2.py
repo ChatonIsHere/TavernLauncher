@@ -368,28 +368,32 @@ publish("ExampleDev.Ghost", manifest=False)
 harness("reconcile", g7, SCRATCH, "ExampleDev.Keeper")
 check(enabled(g7) == {"ExampleDev.Keeper": True}, f"a replacement that can't be fetched keeps the listed mod ({enabled(g7)})")
 
-# A withdrawn version: the index lists only 1.1.0, and both sides take it for a pin on 1.0.0.
+# Withdrawn versions: the index lists 1.1.0 and 2.0.0, and both sides take 1.1.0 for a pin on 1.0.0
+# (its major's latest) and 2.0.0 for a pin on 3.0.0 (no major 3 listed, so the mod's latest).
 PULLED = "ExampleDev.Pulled"
 publish(PULLED)
-newer = dict(helper, id=PULLED, name=PULLED, version="1.1.0", parity_required=False, dependencies={},
-             artifacts=[art])
-for leaf in ("1.1.0.json", "latest.json"):
-    with open(os.path.join(scratch, "manifests", "ExampleDev", "Pulled", leaf), "w", encoding="utf-8") as f:
-        json.dump(newer, f)
+for version, leaves in (("1.1.0", ["1.1.0.json"]), ("2.0.0", ["2.0.0.json", "latest.json"])):
+    newer = dict(helper, id=PULLED, name=PULLED, version=version, parity_required=False, dependencies={},
+                 artifacts=[art])
+    for leaf in leaves:
+        with open(os.path.join(scratch, "manifests", "ExampleDev", "Pulled", leaf), "w", encoding="utf-8") as f:
+            json.dump(newer, f)
 served["mods"][PULLED]["1"]["versions"] = ["1.1.0"]
-served["withdrawn"] = {PULLED: {"1.0.0": "Corrupts saves."}}
+served["mods"][PULLED]["2"] = dict(served["mods"][PULLED]["1"], versions=["2.0.0"])
+served["withdrawn"] = {PULLED: {"1.0.0": "Corrupts saves.", "3.0.0": "Never worked."}}
 save_index()
-g8 = new_game(); games.append(g8)
-logs = []
-harness("reconcile", g8, SCRATCH, f"{PULLED}@1.0.0", logs=logs)
-pulled = json.loads(record(g8, PULLED))["version"]
-check(pulled == "1.1.0", f"C# reconcile: a pin on a withdrawn version installs its major's latest ({pulled})")
-check(any("withdrawn (Corrupts saves.)" in line for line in logs), "C# reconcile says why it skipped the withdrawn version")
-repos._index_cache.clear()
-py_plan = modlist.import_modlist({"schema": 1, "repos": [], "mods": [f"{PULLED}@1.0.0"]},
-                                 repos.fetch_indexes([SCRATCH], force=True), [SCRATCH], target="server")
-check([(m.id, m.version) for m in py_plan.roots] == [(PULLED, "1.1.0")] and py_plan.withdrawn == [(PULLED, "1.0.0", "Corrupts saves.")],
-      f"Python import agrees ({[(m.id, m.version) for m in py_plan.roots]})")
+for pin, want, why in (("1.0.0", "1.1.0", "Corrupts saves."), ("3.0.0", "2.0.0", "Never worked.")):
+    g8 = new_game(); games.append(g8)
+    logs = []
+    harness("reconcile", g8, SCRATCH, f"{PULLED}@{pin}", logs=logs)
+    pulled = json.loads(record(g8, PULLED))["version"]
+    check(pulled == want, f"C# reconcile: a pin on withdrawn {pin} installs {want} ({pulled})")
+    check(any(f"withdrawn ({why})" in line for line in logs), f"C# reconcile says why it skipped {pin}")
+    repos._index_cache.clear()
+    py_plan = modlist.import_modlist({"schema": 1, "repos": [], "mods": [f"{PULLED}@{pin}"]},
+                                     repos.fetch_indexes([SCRATCH], force=True), [SCRATCH], target="server")
+    check([(m.id, m.version) for m in py_plan.roots] == [(PULLED, want)] and py_plan.withdrawn == [(PULLED, pin, why)],
+          f"Python import agrees on {pin} ({[(m.id, m.version) for m in py_plan.roots]})")
 
 # Two listed mods that don't work together: both stay enabled, and both sides say so.
 publish("ExampleDev.Left")
