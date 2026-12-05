@@ -14,8 +14,8 @@
   },
   "tavernlib": {
     "filename": "TavernLib.dll",
-    "sha256": "160ffeceaf5c6d7e27526f0df89e1489af6ad9e0e706f930b1b763b9e091633c",
-    "size": 304640,
-    "tag": "v1.5.4-mm.6"
+    "sha256": "12d37ccb652fa0ad3df6e1a5a2e49acea120e16013aa77656f12036a953ead11",
+    "size": 310784,
+    "tag": "v1.5.4-mm.7"
   }
 }
