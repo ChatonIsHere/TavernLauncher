@@ -21,16 +21,10 @@ from tavern_shared.mods.base import ModManagerError, _parse_version, load_cfg
 from tavern_shared.mods.cache import cached_icon, clear_mod_cache, ensure_mod_libraries
 from tavern_shared.mods.install import (
     _highest_by_id, _is_pre_v2, _verify_memo, disable_mod, disable_untracked_dll, enable_mod,
-<<<<<<< HEAD
-    enable_untracked_dll, has_target, install_dependencies, install_mod_set, installed_targets,
-    list_installed_mods, list_mods, list_untracked_mods, missing_dependencies, mod_status,
-    plan_mod_install, replaced_by, retire_replaced, uninstall_mod, uninstall_untracked,
-=======
     enable_untracked_dll, enabled_clashes, has_target, install_clashes, install_dependencies,
     install_mod_set, installed_targets, list_installed_mods, list_mods, list_untracked_mods,
     missing_dependencies, mod_status, plan_mod_install, replaced_by, retire_replaced, uninstall_mod,
     uninstall_untracked, withdrawn_from,
->>>>>>> mod-manager-v2
 )
 from tavern_shared.mods.manifest import runs_in_scene
 from tavern_shared.mods.modlist import (
